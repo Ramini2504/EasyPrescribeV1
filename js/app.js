@@ -101,6 +101,7 @@
     check: '<path d="m5 12 5 5 9-10"/>',
     repeat: '<path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 0 1-4 4H4"/>',
     upload: '<path d="M12 20V9m-4.5 4.5L12 9l4.5 4.5M5 4h14"/>',
+    share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
   };
   const ic = (n) => `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
   const hydrateIcons = (root = document) => $$('i[data-ic]', root).forEach((el) => { if (!el.firstChild) el.innerHTML = ic(el.dataset.ic); });
@@ -598,7 +599,9 @@
   }
 
   let paperTimer = 0;
+  let paperRev = 0;
   function renderPaper() {
+    paperRev++;
     $('#paperScale').innerHTML = paperHTML();
     fitPaper();
     renderSwatches();
@@ -619,6 +622,7 @@
   // ── Change pipeline ─────────────────────────────────────
   function changed(opts = {}) {
     ui.saved = false;
+    paperRev++; // invalidates any cached PDF immediately
     LS.set('ep_draft', rx);
     $('#saveState').textContent = 'Draft autosaved';
     alerts = computeAlerts();
@@ -1089,36 +1093,54 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   }
-  let pdfBusy = false;
+  // Builds the prescription PDF once per revision of the Rx (cached until something changes).
+  let pdfCache = null;
+  let pdfJob = null;
+  async function buildPdf() {
+    if (pdfCache && pdfCache.rev === paperRev) return pdfCache;
+    if (pdfJob) return pdfJob;
+    const rev = paperRev;
+    pdfJob = (async () => {
+      let holder;
+      try {
+        await loadScript('vendor/html2pdf.bundle.min.js');
+        if (document.fonts && document.fonts.ready) await document.fonts.ready;
+        holder = document.createElement('div');
+        holder.style.cssText = 'position:fixed;left:-12000px;top:0;width:794px;background:#fff';
+        holder.innerHTML = paperHTML();
+        document.body.appendChild(holder);
+        const el = holder.firstElementChild;
+        // A single-page Rx is pinned just under A4 height so rounding never spills a blank 2nd page.
+        if (el.scrollHeight <= 1123) { el.style.minHeight = '0'; el.style.height = '1120px'; }
+        const name = fileName();
+        const opt = { margin: 0, filename: name, image: { type: 'jpeg', quality: 0.95 }, html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: 794 }, jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait', compress: true }, pagebreak: { mode: ['css', 'legacy'], avoid: '.pp-med' } };
+        const blob = await window.html2pdf().set(opt).from(el).outputPdf('blob');
+        const pdf = { rev, blob, name, file: new File([blob], name, { type: 'application/pdf' }) };
+        pdfCache = pdf;
+        return pdf;
+      } finally { if (holder) holder.remove(); pdfJob = null; }
+    })();
+    return pdfJob;
+  }
+  const canShareFile = (file) => { try { return !!(navigator.canShare && navigator.share && navigator.canShare({ files: [file] })); } catch (e) { return false; } };
+
   async function doPDF() {
-    if (pdfBusy) return;
-    pdfBusy = true;
+    if (pdfJob) return;
     toast('Building PDF…');
-    let holder;
     try {
-      await loadScript('vendor/html2pdf.bundle.min.js');
-      if (document.fonts && document.fonts.ready) await document.fonts.ready;
-      holder = document.createElement('div');
-      holder.style.cssText = 'position:fixed;left:-12000px;top:0;width:794px;background:#fff';
-      holder.innerHTML = paperHTML();
-      document.body.appendChild(holder);
-      const el = holder.firstElementChild;
-      // A single-page Rx is pinned just under A4 height so rounding never spills a blank 2nd page.
-      if (el.scrollHeight <= 1123) { el.style.minHeight = '0'; el.style.height = '1120px'; }
-      const opt = { margin: 0, filename: fileName(), image: { type: 'jpeg', quality: 0.97 }, html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: 794 }, jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }, pagebreak: { mode: ['css', 'legacy'], avoid: '.pp-med' } };
-      const blob = await window.html2pdf().set(opt).from(el).outputPdf('blob');
+      const pdf = await buildPdf();
       saveHistory(true);
-      const file = new File([blob], opt.filename, { type: 'application/pdf' });
       const touch = window.matchMedia('(pointer: coarse)').matches;
-      if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
-        try { await navigator.share({ files: [file], title: `Prescription · ${rx.patient.name || rx.rxId}` }); }
-        catch (e) { if (e.name !== 'AbortError') downloadBlob(blob, opt.filename); }
-      } else { downloadBlob(blob, opt.filename); toast('PDF downloaded'); }
+      if (touch && canShareFile(pdf.file)) {
+        try { await navigator.share({ files: [pdf.file] }); }
+        catch (e) { if (e.name !== 'AbortError') downloadBlob(pdf.blob, pdf.name); }
+      } else { downloadBlob(pdf.blob, pdf.name); toast('PDF downloaded'); }
     } catch (e) {
       console.error(e);
       toast('PDF failed — use Print → “Save as PDF” instead');
-    } finally { if (holder) holder.remove(); pdfBusy = false; }
+    }
   }
+
   function waText() {
     const p = rx.patient, c = clinic;
     const L = [`*${c.name}*`, `${c.doctor}${c.quals ? ', ' + c.quals : ''}`, '', `Prescription for *${p.name || 'Patient'}*${p.age || p.sex ? ' (' + [fmtAge(p), p.sex].filter(Boolean).join('/') + ')' : ''}`, `${fmtDate(rx.created)} · ${rx.rxId}`];
@@ -1136,13 +1158,73 @@
     L.push('', '(1-0-1 = morning-afternoon-night)', c.phone ? `Clinic: ${c.phone}` : '');
     return L.join('\n').trim();
   }
-  function doWhatsApp() {
-    if (!rx.meds.length) { toast('Add at least one medicine first'); return; }
-    saveHistory(true);
+  function waPhone() {
     let ph = (rx.patient.phone || '').replace(/\D/g, '');
     if (ph.length === 10) ph = (clinic.cc || '91') + ph;
-    const url = `https://wa.me/${ph}?text=${encodeURIComponent(waText())}`;
-    window.open(url, '_blank', 'noopener');
+    return ph.length >= 8 ? ph : '';
+  }
+  function waNote() {
+    const p = rx.patient;
+    return `Hello${p.name ? ' ' + p.name.split(/\s+/)[0] : ''}, your prescription from ${clinic.name} (${clinic.doctor}) is attached as a PDF. Rx ID: ${rx.rxId}.`;
+  }
+
+  // WhatsApp: sends the prescription as a PDF document.
+  // wa.me links can only carry text, so the PDF goes through the phone's share sheet,
+  // or (desktop / patient not in contacts) it is downloaded and the patient's chat is opened.
+  async function doWhatsApp() {
+    if (!rx.meds.length) { toast('Add at least one medicine first'); return; }
+    saveHistory(true);
+    const ph = waPhone();
+    const p = rx.patient;
+    openModal('Send prescription on WhatsApp', `
+      <div class="wa-card">
+        <div class="wa-file">
+          <div class="wa-ico">PDF</div>
+          <div class="wa-fmeta"><b id="waName">${esc(fileName())}</b><span id="waMeta"><i class="spin"></i>Creating PDF…</span></div>
+        </div>
+        <div class="wa-to">${ic('message')}<span>To <b>${esc(p.name || 'Patient')}</b>${ph ? ` · +${esc(ph)}` : ' · <em class="amber">no phone number — add one in Patient for a direct chat</em>'}</span></div>
+      </div>
+      <div class="wa-actions">
+        <button class="btn wa big" id="waShare" disabled hidden>${ic('share')}<span>Share PDF to WhatsApp</span></button>
+        <button class="btn big" id="waOpen" disabled>${ic('download')}<span>Download PDF &amp; open ${ph ? 'patient’s chat' : 'WhatsApp'}</span></button>
+      </div>
+      <ol class="wa-steps" id="waSteps"></ol>
+      <button type="button" class="linkish" id="waText">Send as a text message instead</button>`);
+    const setSteps = (share) => {
+      const el = $('#waSteps'); if (!el) return;
+      el.innerHTML = share
+        ? `<li>Tap <b>Share PDF to WhatsApp</b>, choose <b>WhatsApp</b>, then pick ${p.name ? esc(p.name) : 'the patient'} → <b>Send</b>.</li>
+           <li>Patient not saved in your contacts? Use the second button — the PDF downloads and their chat opens; tap 📎 → <b>Document</b> → pick the PDF.</li>`
+        : `<li>Click the button — the PDF downloads and ${ph ? 'the patient’s WhatsApp chat opens' : 'WhatsApp opens'}.</li>
+           <li>In the chat, click 📎 (Attach) → <b>Document</b> → choose <b>${esc(fileName())}</b> from Downloads → <b>Send</b>.</li>`;
+    };
+    setSteps(false);
+    $('#waText').addEventListener('click', () => { window.open(`https://wa.me/${ph}?text=${encodeURIComponent(waText())}`, '_blank', 'noopener'); });
+
+    let pdf;
+    try { pdf = await buildPdf(); }
+    catch (e) {
+      console.error(e);
+      const m = $('#waMeta'); if (m) m.innerHTML = '<em class="amber">Could not create the PDF — use Print → Save as PDF, then attach it.</em>';
+      return;
+    }
+    if (!$('#waShare')) return; // modal closed while building
+    const share = canShareFile(pdf.file);
+    $('#waMeta').innerHTML = `${ic('check')}Ready · A4 · ${Math.max(1, Math.round(pdf.blob.size / 1024))} KB`;
+    $('#waName').textContent = pdf.name;
+    const btnShare = $('#waShare'), btnOpen = $('#waOpen');
+    btnShare.hidden = !share; btnShare.disabled = false; btnOpen.disabled = false;
+    if (share) btnOpen.classList.add('ghost-line'); else btnOpen.classList.add('wa');
+    setSteps(share);
+    btnShare.addEventListener('click', async () => {
+      try { await navigator.share({ files: [pdf.file] }); toast('Prescription shared'); }
+      catch (e) { if (e.name !== 'AbortError') { toast('Sharing failed — use “Download PDF & open chat”'); console.error(e); } }
+    });
+    btnOpen.addEventListener('click', () => {
+      downloadBlob(pdf.blob, pdf.name);
+      window.open(`https://wa.me/${ph}?text=${encodeURIComponent(waNote())}`, '_blank', 'noopener');
+      toast('PDF downloaded — attach it in the chat with 📎');
+    });
   }
 
   // ── Demo ────────────────────────────────────────────────

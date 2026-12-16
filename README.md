@@ -13,7 +13,7 @@ A fast, futuristic digital prescription pad for doctors. It runs entirely in the
 | **Doctor-speed entry** | `/` to search, `Enter` to pick, `Enter` to add. Tap-to-cycle 1-0-1 frequency (0 · 1 · ½ · 2), OD/BD/TDS/HS/SOS presets, food-timing chips, duration chips, auto tablet quantity. |
 | **Safety alerts** | Allergy matches, duplicate therapy (e.g. two paracetamol sources), QT-prolongation stacking, bleeding risk, hyperkalaemia, CYP2C19 clopidogrel/PPI, serotonergic and sedative stacking, "triple whammy", weekly-dose drugs. |
 | **Clinical notes** | Vitals with out-of-range flags, complaint and advice chips, voice dictation (Chrome/Edge), follow-up quick dates. |
-| **Prescription output** | Live A4 preview, print, one-tap PDF (shares on mobile), WhatsApp message to the patient, and a QR code with the prescription text. Five accent colours. |
+| **Prescription output** | Live A4 preview, print, one-tap PDF, WhatsApp sending of the prescription **as a PDF document** (phone share sheet, or download + patient chat on desktop), and a QR code with the prescription text. Five accent colours. |
 | **Clinic profile** | Doctor, qualifications, registration, clinic details, logo and a hand-drawn signature. Hospital details saved by v1 in the same browser are picked up automatically. |
 | **History & templates** | Every printed or sent Rx is saved; search, reopen or "Repeat Rx". Save common regimens as templates. Export and import a JSON backup. |
 | **Works everywhere** | Desktop three-pane layout, tablet layout, and phone layout with a bottom tab bar. |
